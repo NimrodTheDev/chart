@@ -1,4 +1,5 @@
 import * as d3 from 'd3'
+import rough from 'roughjs'
 import { legend, dateFormats } from '@rawgraphs/rawgraphs-core'
 import * as d3Gridding from 'd3-gridding'
 import '../d3-styles.js'
@@ -12,7 +13,6 @@ export function render(
   styles
 ) {
   const {
-    // artboard options
     width,
     height,
     background,
@@ -20,22 +20,26 @@ export function render(
     marginRight,
     marginBottom,
     marginLeft,
-    // chart options
     padding,
     barsOrientation,
     sortBarsBy,
-    // series options
     columnsNumber,
     useSameScale,
     sortSeriesBy,
     showSeriesLabels,
     repeatAxesLabels,
     showGrid,
-    // color options
     colorScale,
-    // legend
     showLegend,
     legendWidth,
+    // rough.js options (add these to your visualOptions schema)
+    roughness = 1.5,
+    bowing = 0.8,
+    roughFillStyle = 'hachure',
+    roughFillWeight = 0.8,
+    roughHachureAngle = -41,
+    roughHachureGap = 4,
+    roughStrokeWidth = 1.2,
   } = visualOptions
 
   const margin = {
@@ -44,41 +48,45 @@ export function render(
     bottom: marginBottom,
     left: marginLeft,
   }
+
   const horizontalBars = { horizontal: true, vertical: false }[barsOrientation]
 
+  // ─── Rough.js setup ───────────────────────────────────────────────────────
+  const rc = rough.svg(svgNode)
+
+  const roughOptions = (color) => ({
+    roughness,
+    bowing,
+    fillStyle: roughFillStyle,
+    fillWeight: roughFillWeight,
+    hachureAngle: roughHachureAngle,
+    hachureGap: roughHachureGap,
+    strokeWidth: roughStrokeWidth,
+    stroke: color,
+    fill: color,
+  })
+  // ──────────────────────────────────────────────────────────────────────────
+
   if (mapping.bars.dataType.type === 'date') {
-    // set date format  from input data
     const timeFormat = d3.timeFormat(
       dateFormats[mapping.bars.dataType.dateFormat]
     )
-    // use it to format date
     data.forEach((d) => {
       d.bars = timeFormat(Date.parse(d.bars))
     })
   }
 
-  // create nest structure
   const nestedData = d3
     .groups(data, (d) => d.series)
     .map((d) => ({ data: d, totalSize: d3.sum(d[1], (d) => d.size) }))
 
-  console.log(nestedData)
-  // series sorting functions
   const seriesSortings = {
-    totalDescending: function (a, b) {
-      return d3.descending(a.totalSize, b.totalSize)
-    },
-    totalAscending: function (a, b) {
-      return d3.ascending(a.totalSize, b.totalSize)
-    },
-    name: function (a, b) {
-      return d3.ascending(a.data[0], b.data[0])
-    },
+    totalDescending: (a, b) => d3.descending(a.totalSize, b.totalSize),
+    totalAscending:  (a, b) => d3.ascending(a.totalSize, b.totalSize),
+    name:            (a, b) => d3.ascending(a.data[0], b.data[0]),
   }
-  // sort series
   nestedData.sort(seriesSortings[sortSeriesBy])
 
-  // add background
   d3.select(svgNode)
     .append('rect')
     .attr('width', showLegend ? width + legendWidth : width)
@@ -88,12 +96,11 @@ export function render(
     .attr('fill', background)
     .attr('id', 'background')
 
-  // set up grid
   const gridding = d3Gridding
     .gridding()
     .size([width, height])
     .mode('grid')
-    .padding(0) // no padding, margins will be applied inside
+    .padding(0)
     .cols(mapping.series.value ? columnsNumber : 1)
 
   const griddingData = gridding(nestedData)
@@ -107,27 +114,17 @@ export function render(
     .attr('id', (d) => d.data[0])
     .attr('transform', (d) => 'translate(' + d.x + ',' + d.y + ')')
 
-  // value domain
   let originalDomain = d3.extent(data, (d) => d.size)
   let sizeDomain =
     originalDomain[0] > 0 ? [0, originalDomain[1]] : originalDomain
 
-  // bars sorting functions
   const barsSortings = {
-    totalDescending: function (a, b) {
-      return d3.descending(a[1], b[1])
-    },
-    totalAscending: function (a, b) {
-      return d3.ascending(a[1], b[1])
-    },
-    name: function (a, b) {
-      return d3.ascending(a[0], b[0])
-    },
-    original: function (a, b) {
-      return true
-    },
+    totalDescending: (a, b) => d3.descending(a[1], b[1]),
+    totalAscending:  (a, b) => d3.ascending(a[1], b[1]),
+    name:            (a, b) => d3.ascending(a[0], b[0]),
+    original:        ()     => true,
   }
-  // bars domain
+
   const barsDomain = d3
     .rollups(
       data,
@@ -137,7 +134,6 @@ export function render(
     .sort(barsSortings[sortBarsBy])
     .map((d) => d[0])
 
-  // add grid
   if (showGrid) {
     svg
       .append('g')
@@ -155,31 +151,27 @@ export function render(
   }
 
   series.each(function (d, seriesIndex) {
-    // make a local selection for each serie
     const selection = d3
       .select(this)
       .append('g')
       .attr('transform', 'translate(' + margin.left + ',' + margin.top + ')')
 
-    // compute each serie width and height
-    const seriesWidth = d.width - margin.right - margin.left
-    const seriesHeight = d.height - margin.top - margin.bottom
+    const seriesWidth  = d.width  - margin.right - margin.left
+    const seriesHeight = d.height - margin.top   - margin.bottom
 
-    // check if padding is too high and leave no space for bars
     if (
       padding * barsDomain.length >
       (horizontalBars ? seriesHeight : seriesWidth)
     ) {
       throw new Error(
-        'Padding is too high, decrase it in the panel "chart" > "Padding"'
+        'Padding is too high, decrease it in the panel "chart" > "Padding"'
       )
     }
-    // scales
+
     const barScale = d3
       .scaleBand()
       .range([0, horizontalBars ? seriesHeight : seriesWidth])
       .domain(barsDomain)
-      //convert padding from px to percentage
       .padding(
         padding /
           ((horizontalBars ? seriesHeight : seriesWidth) / barsDomain.length)
@@ -193,34 +185,45 @@ export function render(
       .nice()
       .range(horizontalBars ? [0, seriesWidth] : [seriesHeight, 0])
 
-    const bars = selection
-      .append('g')
-      .attr('class', 'bars')
-      .selectAll('rect')
-      .data((d) => d.data[1])
-      .join('rect')
-      .attr('id', (d) => d.series + ' - ' + d.bars)
-      .attr('x', (d) => {
-        return horizontalBars
-          ? sizeScale(Math.min(0, d.size))
-          : barScale(d.bars)
-      })
-      .attr('y', (d) => {
-        return horizontalBars
-          ? barScale(d.bars)
-          : sizeScale(Math.max(0, d.size))
-      })
-      .attr('height', (d) => {
-        return horizontalBars
-          ? barScale.bandwidth()
-          : Math.abs(sizeScale(d.size) - sizeScale(0))
-      })
-      .attr('width', (d) => {
-        return horizontalBars
-          ? Math.abs(sizeScale(d.size) - sizeScale(0))
+    // ─── Rough.js bar rendering ─────────────────────────────────────────────
+    // We append a <g> to hold all bar nodes, then use rc.rectangle() instead
+    // of D3's join('rect'). The parent <g> already has the series translate,
+    // so x/y coords here are in local (series-relative) space — same values
+    // you'd pass to .attr('x') and .attr('y') on a normal D3 rect.
+    const barsGroup = selection.append('g').attr('class', 'bars')
+
+    d.data[1].forEach((barDatum) => {
+      const x = horizontalBars
+        ? sizeScale(Math.min(0, barDatum.size))
+        : barScale(barDatum.bars)
+
+      const y = horizontalBars
+        ? barScale(barDatum.bars)
+        : sizeScale(Math.max(0, barDatum.size))
+
+      // Guard against zero-size bars — Rough.js throws on w=0 or h=0
+      const w = Math.max(
+        1,
+        horizontalBars
+          ? Math.abs(sizeScale(barDatum.size) - sizeScale(0))
           : barScale.bandwidth()
-      })
-      .attr('fill', (d) => colorScale(d.color))
+      )
+
+      const h = Math.max(
+        1,
+        horizontalBars
+          ? barScale.bandwidth()
+          : Math.abs(sizeScale(barDatum.size) - sizeScale(0))
+      )
+
+      const color   = colorScale(barDatum.color)
+      const barNode = rc.rectangle(x, y, w, h, roughOptions(color))
+
+      // rc.rectangle() returns a real SVG <g> element — append it directly
+      barNode.setAttribute('id', `${barDatum.series} - ${barDatum.bars}`)
+      barsGroup.node().appendChild(barNode)
+    })
+    // ────────────────────────────────────────────────────────────────────────
 
     if (horizontalBars) {
       const xAxis = selection
@@ -242,11 +245,11 @@ export function render(
               'display',
               seriesIndex === 0 || repeatAxesLabels ? null : 'none'
             )
-            .text((d) => {
-              return mapping['size'].value
+            .text(() =>
+              mapping['size'].value
                 ? `${mapping['size'].value} [${mapping.size.config.aggregation}]`
                 : ''
-            })
+            )
         )
 
       const yAxis = selection
@@ -268,7 +271,6 @@ export function render(
               'display',
               seriesIndex === 0 || repeatAxesLabels ? null : 'none'
             )
-
             .text(mapping['bars'].value)
         )
     } else {
@@ -305,11 +307,11 @@ export function render(
               'display',
               seriesIndex === 0 || repeatAxesLabels ? null : 'none'
             )
-            .text((d) => {
-              return mapping['size'].value
+            .text(() =>
+              mapping['size'].value
                 ? `${mapping['size'].value} [${mapping.size.config.aggregation}]`
                 : ''
-            })
+            )
             .styles(styles.axisLabel)
         )
     }
@@ -324,7 +326,6 @@ export function render(
     }
   })
 
-  // add legend
   if (showLegend) {
     const legendLayer = d3
       .select(svgNode)
@@ -340,42 +341,4 @@ export function render(
 
     legendLayer.call(chartLegend)
   }
-}
-
-// auto format time scale if used as axis:
-
-function multiFormat(date) {
-  const formatMillisecond = d3.timeFormat('.%L'),
-    formatSecond = d3.timeFormat(':%S'),
-    formatMinute = d3.timeFormat('%I:%M'),
-    formatHour = d3.timeFormat('%I %p'),
-    formatDay = d3.timeFormat('%a %d'),
-    formatWeek = d3.timeFormat('%b %d'),
-    formatMonth = d3.timeFormat('%B'),
-    formatYear = d3.timeFormat('%Y')
-
-  console.log(
-    d3.timeYear(date),
-    d3.timeMonth(date),
-    d3.timeDay(date),
-    d3.timeHour(date),
-    d3.timeMinute(date),
-    d3.timeSecond(date)
-  )
-
-  return (d3.timeSecond(date) < date
-    ? formatMillisecond
-    : d3.timeMinute(date) < date
-    ? formatSecond
-    : d3.timeHour(date) < date
-    ? formatMinute
-    : d3.timeDay(date) < date
-    ? formatHour
-    : d3.timeMonth(date) < date
-    ? d3.timeWeek(date) < date
-      ? formatDay
-      : formatWeek
-    : d3.timeYear(date) < date
-    ? formatMonth
-    : formatYear)(date)
 }
